@@ -137,6 +137,7 @@ svg.karta{position:absolute;inset:0;width:100%;height:100%}
 .hr{fill:var(--kopno);stroke:var(--rub-hr);stroke-width:1.8;vector-effect:non-scaling-stroke}
 .pin{cursor:pointer}
 .pin.prig{opacity:.26}
+.pin.odab > circle:not(:first-child){stroke-width:3.2px}
 .pin text{fill:#131314;font-weight:750;text-anchor:middle;dominant-baseline:central;pointer-events:none}
 .pin.plan text{fill:#6b7078}
 .pin text.ime{font-size:19px;font-weight:650;fill:#1c1c1e;stroke:#eceef2;stroke-width:4.5px;paint-order:stroke}
@@ -503,7 +504,7 @@ td.radnje .btn{padding:5px 8px;margin-left:4px}
    PERLA NOTTE · PRODAJA — jezgra
    Podaci žive u Supabaseu; aplikacija ih čita i prikazuje.
    ========================================================= */
-const APP_VER = '1.5.0';   /* mora pratiti broj u sw.js */
+const APP_VER = '1.5.1';   /* mora pratiti broj u sw.js */
 const SB_URL  = 'https://vvkyzqvdbbilrsqddnha.supabase.co';
 const SB_KEY  = 'sb_publishable_OXQKeW6H3tTPrhNM1qihdg_WHkiB2UN';   // javni ključ; podatke čuva RLS
 const ADMIN   = 'ivica.adriatic@gmail.com';
@@ -926,8 +927,8 @@ function xy(lat, lng){
 
 /* gradovi na obali su preblizu da bi mjehurići stali jedan uz drugi:
    razmaknemo ih i povučemo tanku crtu do prave točke */
-function razmakni(G, max){
-  const t = G.map(g=>{ const k=xy(g.lat,g.lng);
+function razmakni(G, max, proj){
+  const t = G.map(g=>{ const k=(proj||xy)(g.lat,g.lng);
     return {g, ax:k[0], ay:k[1], x:k[0], y:k[1], r:17+30*Math.sqrt(max?g.iznos/max:0)}; });
   for(let it=0; it<160; it++){
     let pomak=false;
@@ -972,6 +973,35 @@ function grupeGradova(stat){
     x.po = x.iznos/x.lista.length;
   });
   return Object.values(g).sort((a,b)=>b.iznos-a.iznos);
+}
+
+/* ---------- 1.5.1: na karti svaki aparat ima svoj krug ----------
+   Dva aparata u istom gradu više se ne spajaju u jedan krug: razmaknu se
+   (razmakni) i tankom crtom pokazuju na svoju pravu lokaciju. */
+function grupeAparataKarta(stat){
+  return DB.aparati.filter(a=>a.lat!=null && a.lng!=null).map(a=>{
+    const v = stat[a.oznaka] || {iznos:0, komada:0};
+    return {ime: a.naziv || a.oznaka, oz: a.oznaka, grad: a.grad || '—', lista:[a],
+            lat: +a.lat, lng: +a.lng, iznos: v.iznos || 0, komada: v.komada || 0, po: v.iznos || 0};
+  }).sort((a,b)=>b.iznos-a.iznos);
+}
+
+/* Karta se sama približi na područje s aparatima (dok su svi oko Splita, vidi se
+   Split–Solin); kad ih bude po cijeloj Hrvatskoj, vrati se na cijelu kartu.
+   Mjehurići i oznake slažu se u „dizajnerskim” jedinicama (širina 1000), pa se
+   cijela skupina samo pomakne i umanji — veličine na zaslonu ostaju iste. */
+function pogledKarte(G){
+  const full = {vx:0, vy:0, w:VB_W, h:VB_H, z:1, DW:VB_W, DH:VB_H, puna:true};
+  const sv = $('#svgKarta'); if(!sv || !G.length) return full;
+  const pts = G.map(g=>xy(g.lat,g.lng)), xs = pts.map(p=>p[0]), ys = pts.map(p=>p[1]);
+  const x0=Math.min(...xs), x1=Math.max(...xs), y0=Math.min(...ys), y1=Math.max(...ys);
+  const rc = sv.getBoundingClientRect();
+  const A = (rc.width>60 && rc.height>60) ? rc.width/rc.height : 1.25;
+  let w = Math.max(64, (x1-x0)*2.2 + 34), h = Math.max((y1-y0)*2.2 + 30, w/A);
+  w = Math.max(w, h*A); h = w/A;
+  if(w >= VB_W*0.8 || h >= VB_H*0.8) return full;
+  const cx=(x0+x1)/2, cy=(y0+y1)/2, z=w/VB_W;
+  return {vx:cx-w/2, vy:cy-h/2, w, h, z, DW:VB_W, DH:h/z, puna:false};
 }
 
 /* ---------- crtanje ---------- */
@@ -1031,15 +1061,16 @@ const ODMACI = [26, 36, 48, 62, 80];
 
 function crtajPinove(stat, odabraniGrad){
   const el = $('#pins'); if(!el) return;
-  const G = grupeGradova(stat);
+  const G = grupeAparataKarta(stat);
   if(!G.length){ el.innerHTML=''; POLOZAJ={}; return; }
   const max = Math.max(...G.map(g=>g.iznos), 1);
   const q = ljestvica(DB.aparati.map(a=>(stat[a.oznaka]||{}).iznos||0));
-  const T = razmakni(G, max);
+  const V = pogledKarte(G);
+  const P = (lat,lng)=>{ const k=xy(lat,lng); return [(k[0]-V.vx)/V.z, (k[1]-V.vy)/V.z]; };
+  const T = razmakni(G, max, P);
   const DAN = isoDate(), danasPo = {};
   dnevni().filter(r=>r.datum===DAN).forEach(r=>{
-    const a = DB.aparati.find(x=>x.oznaka===r.oznaka); if(!a) return;
-    const kljuc = a.grad||'—';
+    const kljuc = r.oznaka;
     const o = danasPo[kljuc] = danasPo[kljuc] || {iznos:0, komada:0};
     o.iznos += num(r.iznos); o.komada += (+r.komada||0);
   });
@@ -1067,7 +1098,7 @@ function crtajPinove(stat, odabraniGrad){
     for(const [lx,ly,la,osn] of kand){
       const k = kutijaTeksta(lx, ly, w, la, VIS);
       let kazna = osn;
-      if(k.x1<4 || k.x2>VB_W-4 || k.y1<4 || k.y2>VB_H-4) kazna += 1e6;
+      if(k.x1<4 || k.x2>V.DW-4 || k.y1<4 || k.y2>V.DH-4) kazna += 1e6;
       for(const z of zauzeto) kazna += preklop(k, z) * (z.krug ? 6 : 40);
       if(kazna < naj){ naj = kazna; izb = {lx, ly, la, k}; }
     }
@@ -1078,7 +1109,7 @@ function crtajPinove(stat, odabraniGrad){
   /* ---- 2. prolaz: oblačić s dnevnom brojkom sam traži slobodnu stranu;
            najveći grad bira prvi, manji se prilagođavaju ---- */
   [...T].filter(o=>o.g.iznos>0).sort((a,b)=>b.g.iznos-a.g.iznos).forEach(o=>{
-    const d = danasPo[o.g.ime] || {iznos:0, komada:0};
+    const d = danasPo[o.g.oz] || {iznos:0, komada:0};
     const tekst = `${d.komada} · ${eur2(d.iznos)}`;
     const w = sirinaTeksta(tekst, 700, VS) + VS*0.85;   /* tekst + zrak u pločici */
     const h = VIS + 5;
@@ -1091,7 +1122,7 @@ function crtajPinove(stat, odabraniGrad){
         const la = kraj(ux);
         const k = kutijaTeksta(tx, ty, w, la, h);
         let kazna = dist*18 + (uy<0 ? 0 : 700);
-        if(k.x1<6 || k.x2>VB_W-6 || k.y1<6 || k.y2>VB_H-6) kazna += 1e6;
+        if(k.x1<6 || k.x2>V.DW-6 || k.y1<6 || k.y2>V.DH-6) kazna += 1e6;
         /* slovo preko slova je najgore — to kažnjavamo najjače */
         for(const z of zauzeto) kazna += preklop(k, z) * (z.krug ? 6 : 40);
         if(kazna < najbolje){ najbolje = kazna; izbor = {tekst, tx, ty, la, k, uy}; }
@@ -1106,15 +1137,15 @@ function crtajPinove(stat, odabraniGrad){
     const g=o.g, x=o.x, y=o.y, r=o.r;
     const radi = g.iznos>0;
     const b = radi ? bojaPo(g.po, q) : '#8e8e93';
-    const prig = odabraniGrad && odabraniGrad!==g.ime;
+    const prig = ODABA ? ODABA!==g.oz : (odabraniGrad && odabraniGrad!==g.grad);
     const dx=x-o.ax, dy=y-o.ay, dl=Math.hypot(dx,dy);
-    return `<g class="pin${radi?'':' plan'}${prig?' prig':''}" data-g="${esc(g.ime)}" style="--boja:${b}">
+    return `<g class="pin${radi?'':' plan'}${prig?' prig':''}${ODABA===g.oz?' odab':''}" data-a="${esc(g.oz)}" style="--boja:${b}">
       ${dl>r*0.35?`<line x1="${o.ax}" y1="${o.ay}" x2="${x}" y2="${y}" stroke="${b}" stroke-width="1.4" opacity=".6" vector-effect="non-scaling-stroke"/>
         <circle cx="${o.ax}" cy="${o.ay}" r="3.5" fill="${b}" opacity=".9"/>`:''}
       <circle cx="${x}" cy="${y}" r="${r}" fill="${radi?b:'none'}"
         stroke="${radi?'rgba(255,255,255,.75)':'#8e8e93'}" stroke-width="${radi?2:1.6}"
         ${radi?'':'stroke-dasharray="4 3"'} vector-effect="non-scaling-stroke"/>
-      <text x="${x}" y="${y}" style="font-size:${Math.round(r*.8)}px">${g.lista.length}</text>
+      <text x="${x}" y="${y}" style="font-size:${Math.round(r*.72)}px">${esc(String(+String(g.oz).replace(/\D/g,'')||g.oz))}</text>
       ${o.oblak ? (()=>{
           /* Tanka siva crta kreće od mjehurića (od brojke) i pokazuje na pločicu
              s dnevnim iznosom — da se i u gužvi zna čija je koja brojka. */
@@ -1146,7 +1177,13 @@ function crtajPinove(stat, odabraniGrad){
         })() : ''}
       <text class="ime" x="${o.lx}" y="${o.ly}" style="text-anchor:${o.la};font-size:${VS}px">${esc(g.ime)}</text></g>`;
   }).join('');
-  POLOZAJ={}; T.forEach(o=>POLOZAJ[o.g.ime]=[o.x,o.y]);
+  const sv = $('#svgKarta');
+  if(sv) sv.setAttribute('viewBox', V.puna ? KARTA_VB : `${V.vx.toFixed(2)} ${V.vy.toFixed(2)} ${V.w.toFixed(2)} ${V.h.toFixed(2)}`);
+  if(V.puna) el.removeAttribute('transform');
+  else el.setAttribute('transform', `translate(${V.vx.toFixed(2)} ${V.vy.toFixed(2)}) scale(${V.z.toFixed(5)})`);
+  POLOZAJ={};
+  T.forEach(o=>{ const pt=[V.vx+o.x*V.z, V.vy+o.y*V.z]; POLOZAJ[o.g.oz]=pt;
+    if(!POLOZAJ[o.g.grad]) POLOZAJ[o.g.grad]=pt; });   /* grad = njegov najjači aparat */
 }
 
 /* oblačić uz mjehurić */
@@ -1155,7 +1192,7 @@ function oblacic(el, grad){
   const sv=$('#svgKarta'); if(!sv) return;
   const rc=sv.getBoundingClientRect(), vb=sv.viewBox.baseVal;
   const k=Math.min(rc.width/vb.width, rc.height/vb.height);
-  const px=rc.width/2+(tocka[0]-vb.width/2)*k, py=rc.height/2+(tocka[1]-vb.height/2)*k;
+  const px=rc.width/2+(tocka[0]-vb.x-vb.width/2)*k, py=rc.height/2+(tocka[1]-vb.y-vb.height/2)*k;
   el.classList.add('on');
   const w=el.offsetWidth, h=el.offsetHeight;
   el.style.left=Math.max(8, Math.min(px+24, rc.width-w-8))+'px';
@@ -1503,7 +1540,7 @@ function pgPregled(){
       ${kartaHtml()}
       <div class="kart legenda"><b>Promet po aparatu</b>
         <div class="ramp"><i style="background:var(--s1)"></i><i style="background:var(--s2)"></i><i style="background:var(--s3)"></i><i style="background:var(--s4)"></i></div>
-        <div class="d"><i class="puna"></i>Veličina kruga = promet grada</div>
+        <div class="d"><i class="puna"></i>Veličina kruga = promet aparata</div>
         <div class="d"><i></i>Bez prodaje ili planirano</div></div>
       ${ODABG||ODABA?`<button class="btn sm ponisti" onclick="ODABG=null;ODABA=null;crtaj()">${ic('x')}Prikaži sve</button>`:''}
       <div class="kart" id="pop"></div>
@@ -1575,25 +1612,27 @@ function pgPregled(){
 
 function poPregledu(){
   if(!DB.aparati.length) return;
-  crtajPinove(poAparatu(), ODABG);
+  { const _a=ODABA, _g=ODABG; ODABA=null; ODABG=null; let st;
+    try{ st=poAparatu(); } finally{ ODABA=_a; ODABG=_g; }
+    crtajPinove(st, ODABG); }
   const pins=$('#pins');
   if(pins){
     pins.addEventListener('click', e=>{
-      const g=e.target.closest('[data-g]'); if(g) odaberiGrad(g.dataset.g);
+      const a=e.target.closest('[data-a]'); if(a) odaberiAparat(a.dataset.a);
     });
-    // prelazak mišem pokazuje podatke; odabir klikom ostaje zaključan
+    // prelazak mišem pokazuje karticu aparata; odabir klikom ostaje zaključan
     pins.addEventListener('mouseover', e=>{
-      const g=e.target.closest('[data-g]'); if(!g || ODABG) return;
-      oblacicGrada(g.dataset.g);
+      const a=e.target.closest('[data-a]'); if(!a || ODABG || ODABA) return;
+      oblacicAparata(a.dataset.a);
     });
     pins.addEventListener('mouseout', e=>{
-      const g=e.target.closest('[data-g]'); if(!g || ODABG) return;
-      if(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('[data-g]')) return;
+      const a=e.target.closest('[data-a]'); if(!a || ODABG || ODABA) return;
+      if(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('[data-a]')) return;
       $('#pop')?.classList.remove('on');
     });
   }
   crtajGraf();
-  if(ODABA && POLOZAJ[aparat(ODABA).grad]) oblacicAparata(ODABA);
+  if(ODABA && POLOZAJ[ODABA]) oblacicAparata(ODABA);
   else if(ODABG && POLOZAJ[ODABG]) oblacicGrada(ODABG);
 }
 function odaberiGrad(ime){ ODABG = (ODABG===ime && !ODABA) ? null : ime; ODABA=null; crtaj(); }
@@ -1623,7 +1662,7 @@ function oblacicGrada(ime){
    uz mjehurić njegova grada — logo teretane, adresa i brojke za odabrano razdoblje. */
 function oblacicAparata(o){
   const a=aparat(o); if(!a.oznaka) return;
-  const p=$('#pop'); if(!p || !POLOZAJ[a.grad]) return;
+  const p=$('#pop'); if(!p || !POLOZAJ[o]) return;
   /* brojke aparata i udio u CIJELOJ mreži — odabir aparata inače suzi i ukupni zbroj pa bi udio uvijek bio 100 % */
   const _a=ODABA, _g=ODABG; ODABA=null; ODABG=null;
   let v, uk; try{ v=poAparatu()[o]||{iznos:0,komada:0}; uk=ukupno(); } finally{ ODABA=_a; ODABG=_g; }
@@ -1641,7 +1680,7 @@ function oblacicAparata(o){
       <dt>Po danu</dt><dd>${eur2(v.iznos/dana)}</dd>
       <dt>Danas</dt><dd>${brj(d.komada)} · ${eur2(d.iznos)}</dd>
       <dt>Udio u mreži</dt><dd>${pst(uk.iznos?100*v.iznos/uk.iznos:0)} %</dd></dl>`;
-  oblacic(p, a.grad);
+  oblacic(p, o);
 }
 
 /* ---------- graf po danima ---------- */
